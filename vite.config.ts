@@ -1,14 +1,21 @@
 import { loadEnv } from "vite";
 import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { checkBuildEnv } from "./deploy/build-env-guard.mjs";
 
 // 诗云 — static SPA. All index↔poem math runs client-side; the ONLY optional server touchpoint is
 // feedback collection (VITE_FEEDBACK_ENDPOINT, see docs/DEPLOY.md §5).
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   // og:image needs an ABSOLUTE url for Facebook/X scrapers. VITE_SITE_ORIGIN (e.g.
   // "https://shiyun.example.com") is baked in at build; unset → root-relative "/og.jpg" (fine for
   // Telegram/most CN apps, degraded for FB/X). Set it in .env.local before the production build.
   const env = loadEnv(mode, process.cwd(), "");
+  // 生产构建拦截(2026-12-01 事故的防复发措施):`vite build` 时 VITE_CLAIM_ENDPOINT /
+  // VITE_FEEDBACK_ENDPOINT / VITE_SITE_ORIGIN 任一缺失或空白就在这里抛错——发生在解析配置阶段,
+  // 早于打包和拷贝 public/。纯静态构建需显式 SHIYUN_STATIC_BUILD=1。dev / preview / vitest 不受影响。
+  // 见 deploy/build-env-guard.mjs、docs/DEPLOY.md §1.1。
+  const guard = checkBuildEnv({ command, env, staticFlag: process.env.SHIYUN_STATIC_BUILD });
+  if (guard.warning) console.warn(guard.warning);
   const origin = (env.VITE_SITE_ORIGIN || "").trim().replace(/\/$/, "");
   return {
     plugins: [

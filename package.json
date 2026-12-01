@@ -33,6 +33,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "precompress": "node deploy/precompress.mjs",
+    "verify:dist": "node deploy/verify-dist.mjs",
     "build:sidecars": "node pipeline/build-sidecars.mjs",
     "build:lines": "node --max-old-space-size=4096 pipeline/build-lines.mjs",
     "build:search": "node --max-old-space-size=4096 pipeline/build-search.mjs",

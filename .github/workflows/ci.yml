@@ -2,6 +2,8 @@
 # Heavy data (public/data/lines, linesf, search, poems) is git-ignored and NOT needed: all tests are
 # pure / self-fixturing (the og-inject spawn-smoke test writes its own tmp index.html + poets.index.json
 # and binds a random localhost port). So a bare `npm ci && build && test` on a clean checkout is green.
+# The production build needs VITE_CLAIM_ENDPOINT / VITE_FEEDBACK_ENDPOINT / VITE_SITE_ORIGIN (build-env
+# guard, 2026-12-01 incident) — set below to the same public, non-secret values as production.
 name: CI
 
 on:
@@ -22,5 +24,14 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
+      # 生产构建拦截(deploy/build-env-guard.mjs)要求这三个构建期变量;CI 没有 .env.local,
+      # 这里显式给出与生产 .env.local 相同的非机密值,让 CI 产物与生产构建一致,并能跑产物校验。
       - run: npm run build
+        env:
+          VITE_CLAIM_ENDPOINT: /api/claim
+          VITE_FEEDBACK_ENDPOINT: /api/feedback
+          VITE_SITE_ORIGIN: https://shiyun.cohenjikan.com
+      # 产物校验:主入口含 /api/claim、/api/feedback;og 绝对地址;index.html 引用文件齐全;
+      # data/ 下无 linesf / *_v1_backup(干净 checkout 本来就没有)。
+      - run: npm run verify:dist
       - run: npm test -- --run
