@@ -1,5 +1,14 @@
 # 运维 Runbook — 2026-11 更新上线(合并 + 推送 + 部署 + 公告)
 
+> ⛔ **勘误(2026-12-01):本手册漏检构建期环境变量,照它执行导致了线上事故。**
+> §2 让你在 worktree `$WT` 里构建,但 worktree 里没有 git 忽略的 `.env.local`,
+> `VITE_CLAIM_ENDPOINT`、`VITE_FEEDBACK_ENDPOINT`、`VITE_SITE_ORIGIN` 全部缺失;§2 的产物检查和 §8 的上线验证
+> (只测 `GET /api/claim/health`)都没发现。结果 2026-11-10 上线后约 21 天,全站认领编号停在 #7448、反馈只存
+> 访客本机、og:image 退化为相对路径。详见
+> [INCIDENT-2026-12-01-build-env.md](INCIDENT-2026-12-01-build-env.md)。
+> **以后参照本手册写新 runbook 时,§2 / §8 不能照搬。** 现行做法:构建前确认 `.env.local` 在构建目录里(现在缺了会直接构建失败),
+> 构建后跑 `npm run verify:dist`,上线后按 [DEPLOY.md §4.1](../DEPLOY.md) 验证认领和反馈真正写入。
+
 照本文从上到下执行。所有命令都在 **Git Bash** 里跑(不是 PowerShell)。ssh/scp 要在沙箱外运行,密钥
 `C:\Users\Cohen\Desktop\Oracle.key` 先按 icacls 收紧为仅 Cohen 可读(见 `docs/devlog/DEPLOY-ANNOUNCE-2026-07.md` 开头)。
 

@@ -19,8 +19,15 @@ cd <repo>     # the main worktree — already has the complete public/data
 git pull                             # fast-forward to the latest merged code
 npm ci
 npm run deploy:build                 # tsc + vite build → dist/ (heavy data baked in) + precompress
+npm run verify:dist                  # 部署前产物校验,任一 FAIL 不许上线(§1.2)
 #  → serve dist/ per §2–§3.
 ```
+
+> ⛔ **构建期环境变量(2026-12-01 事故后强制)。** 生产构建需要 `.env.local` 里的 `VITE_CLAIM_ENDPOINT`、
+> `VITE_FEEDBACK_ENDPOINT`、`VITE_SITE_ORIGIN`,缺任一个 `vite build` 直接失败(§1.1「构建期环境变量拦截」)。
+> `.env.local` 是 git 忽略的,**git worktree 里没有它**——在 worktree 里构建前,先把主工作区的 `.env.local`
+> 复制过去。2026-11 更新就是在 worktree 里漏了它,认领和反馈静默失效约 21 天,见
+> [devlog/INCIDENT-2026-12-01-build-env.md](devlog/INCIDENT-2026-12-01-build-env.md)。
 
 > ⚠ **If a poet shows a poem COUNT but "载入作品…" never finishes, the data is missing — see §1.** That count
 > comes from the git-tracked `poets.index.json`; the actual poems live in the git-ignored `poems/` buckets. A
@@ -93,6 +100,8 @@ npm run deploy:build   # = npm run build (tsc --noEmit + vite build → dist/) &
 ```
 
 - Vite copies `public/` (incl. `public/data/`) into `dist/data/`, so the heavy corpora ship as static files.
+  ⚠ 主工作区的 `public/data/` 里还有 `linesf/` 和 `*_v1_backup/`,它们也会被拷进 `dist/data/`,**绝不能上线**
+  ——部署前按 §1.2 先从本地 `dist/` 删掉再校验。
 - `npm run precompress` ([deploy/precompress.mjs](../deploy/precompress.mjs)) writes `.br` + `.gz`
   next to every text asset **except `dist/data/poems/*.json`** (those stay raw — see §3).
 
@@ -102,6 +111,45 @@ absolute origin (e.g. `VITE_DATA_BASE="https://cdn.example.com/shiyun-data"`) �
 [src/data/load.ts](../src/data/load.ts) default to it. (Each helper still takes an explicit `base` arg for
 per-call overrides; `VITE_DATA_BASE` just changes the default.) Unset ⇒ same-origin `/data` as before. A
 *same-origin* versioned value like `/data/v2` unlocks immutable caching — see §2.1.
+
+#### 构建期环境变量拦截
+
+`vite build`(包括 `npm run build`、`npm run deploy:build`)在解析配置阶段调用
+[deploy/build-env-guard.mjs](../deploy/build-env-guard.mjs):下面三个变量任一**缺失或为空白**,构建立即失败
+并用中文列出缺了哪几个。失败发生在打包和拷贝 `public/` 之前,不会产出半成品。
+
+| 变量 | 生产值 | 缺了会怎样 |
+|---|---|---|
+| `VITE_CLAIM_ENDPOINT` | `/api/claim` | 认领编号不再全站分配,访客只看到「仅本机认领」(§7) |
+| `VITE_FEEDBACK_ENDPOINT` | `/api/feedback` | 反馈只存访客本机 localStorage,服务器收不到(§5) |
+| `VITE_SITE_ORIGIN` | `https://shiyun.cohenjikan.com` | og:image / twitter:image 退化为相对路径 `/og.jpg` |
+
+- 值写在仓库根目录的 `.env.local`(git 忽略;模板 `.env.example` 已按生产值写好,`cp .env.example .env.local`
+  即可)。进程环境变量优先于 `.env.local`,所以 CI 是在 workflow 里直接设置这三个变量。
+- **在 git worktree 里构建时**(例如 `.claude/worktrees/…`),worktree 不带 `.env.local`,必须先从主工作区复制:
+  `cp <repo>/.env.local <worktree>/.env.local`。
+- 确实要**纯静态构建**(不接任何后端,上面「Unset ⇒ 100% static」的用法)时,在命令行显式设置
+  `SHIYUN_STATIC_BUILD=1`,例如 `SHIYUN_STATIC_BUILD=1 npm run build`。构建会放行并打印醒目警告。这个开关只认
+  进程环境变量,写进 `.env.local` 无效。这样的产物**不要**部署到 shiyun.cohenjikan.com。
+- `vite`(dev)、`vite preview`、`vitest` 不受拦截影响。
+
+### 1.2 部署前校验:`npm run verify:dist`(必做)
+
+```bash
+# 只发前端、或者主工作区构建时:先删掉绝不能上线的目录(vite 从 public/data 原样拷进来的)
+rm -rf dist/data/linesf dist/data/*_v1_backup
+npm run verify:dist              # = node deploy/verify-dist.mjs [目录,默认 dist]
+```
+
+[deploy/verify-dist.mjs](../deploy/verify-dist.mjs) 逐项打印 PASS / FAIL,任一 FAIL 退出码非 0,**这个产物就不许上线**:
+
+1. `index.html` 引用的主入口 `assets/index-*.js` 里能搜到 `/api/claim` 和 `/api/feedback`(构建期变量确实内联了);
+2. `og:image`、`twitter:image` 是 `https://` 开头的绝对地址,且图片在产物里;
+3. `index.html` 里所有 `src` / `href` 引用的本地文件(`/` 开头、非 `//`)都存在;
+4. `data/` 下没有 `linesf/`,也没有任何名字含 `_v1_backup` 的东西。
+
+纯静态构建(`SHIYUN_STATIC_BUILD=1`)的产物用 `node deploy/verify-dist.mjs dist --static` 校验:跳过接口检查,
+og 检查降为 WARN,其余照旧严格。生产产物一律用默认的严格模式。CI 在 `npm run build` 之后也会跑这一步。
 
 ## 2. Serve
 
@@ -174,6 +222,23 @@ curl -s -D- -o /dev/null -H 'Range: bytes=0-99' https://shiyun.example.com/data/
 `npm run preview` serves `dist/` locally (vite preview = sirv, which supports Range) — click a poet,
 confirm a `206` in the network panel, and that a shared `#a=<poetId>` / `#p=<form>.<index>` link
 restores the right poem on load.
+
+### 4.1 认领和反馈必须验证「真正写入」(2026-12-01 事故后强制)
+
+**只测 `GET /api/claim/health` 不算验收。** 2026-11 更新上线时 health 是 200,但前端包里根本没有接口地址,
+认领和反馈全部静默退化为本机存储。每次发布前端,按顺序做:
+
+1. **产物检查**:§1.2 的 `npm run verify:dist` 全部 PASS。
+2. **本地端到端**(上线前,对着要上线的那份产物):在本机按 §5a / §7a 起 `deploy/feedback-server.mjs`(默认 8787)
+   和 `deploy/claim-server.mjs`(默认 8788),`FEEDBACK_FILE` / `CLAIM_FILE` 指向临时文件;用一个把
+   `/api/feedback`、`/api/claim` 反代到这两个端口的本地静态服务器托管产物(`vite preview` 目前只代理
+   `/api/claim`)。在页面上认领一次、提交一条反馈,确认:Network 里 `POST /api/claim`、`POST /api/feedback`
+   都是 200;认领面板显示「认领编号 #N」而**不是**「仅本机认领」;两个临时 jsonl 各多一行。
+3. **上线后**:线上 `POST /api/claim` 会消耗真实的全站编号,受上线红线约束——**按当次 runbook 的规则,最多做一次**
+   浏览器里的真实认领冒烟(记下编号,写进上线记录),不许用 curl 批量打;如果当次规则禁止线上 POST,至少要
+   从 Cloudflare 边缘拉回线上 `index.html` 引用的主入口 js,确认里面有 `/api/claim` 和 `/api/feedback`、
+   og:image 是绝对地址(即对线上产物重复 §1.2 的检查)。
+4. **之后**:server-ops 日报里的「诗云认领 24h」和「前端完整性」两项要在下一份日报里正常。
 
 ## 5. Optional: collect feedback on a server
 
@@ -273,6 +338,7 @@ curl -s -X POST "https://你的域名/api/feedback" -H 'Content-Type: applicatio
 
 In the live app, submit a test message and confirm a `POST /api/feedback → 200` in the browser Network
 panel (a failure is silently tolerated and the message still lands in localStorage).
+如果 Network 里根本**没有** `POST /api/feedback`,说明产物构建时缺了 `VITE_FEEDBACK_ENDPOINT`——见 §1.1、§4.1。
 
 > Fallback only if there is NO server at all (e.g. the site moves to a pure CDN): any JSON-accepting
 > endpoint satisfies the same client contract — a Cloudflare Worker+KV or Formspree URL in
@@ -474,7 +540,8 @@ curl -s "https://你的域名/api/claim/feed?limit=5"
 ```
 
 In the live app: open a void poem → **认领这首诗** → the panel shows **认领编号 #N** and the poem streaks off
-as a meteor. Today's claims render as bright meteors and older ones as faint glints; all are non-interactive
+as a meteor. (面板若显示「仅本机认领」,说明产物构建时缺了 `VITE_CLAIM_ENDPOINT`——见 §1.1、§4.1。线上 POST
+受当次上线红线约束,按 §4.1 第 3 条执行。) Today's claims render as bright meteors and older ones as faint glints; all are non-interactive
 and carry no poem address. 更多 → 流星
 toggles the whole layer off.
 
